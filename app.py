@@ -43,6 +43,9 @@ INPUT_SECTIONS = (
         ("max_heart_rate", "exercise_angina", "st_depression", "st_slope", "resting_ecg"),
     ),
 )
+VISIBLE_INPUTS = tuple(
+    column for _, columns in INPUT_SECTIONS for column in columns
+)
 HIDDEN_INPUTS = ("region", "income_level", "diet_quality", "alcohol_intake", "physical_activity")
 TOGGLE_INPUTS = {
     "hypertension",
@@ -236,8 +239,9 @@ class ChartBuilder:
     def patient_vs_groups(self, patient: dict) -> plt.Figure:
         numeric_columns = [
             column
-            for column in self.dataset.select_dtypes(include="number").columns
-            if column != TARGET
+            for column in VISIBLE_INPUTS
+            if column in self.dataset
+            and pd.api.types.is_numeric_dtype(self.dataset[column])
         ]
         data = self.dataset
         means = data.groupby(TARGET)[numeric_columns].mean()
@@ -272,8 +276,32 @@ class ChartBuilder:
             label="Patient",
             color="#58A6FF",
         )
+        binary_zero_positions = [
+            position
+            for position, column in enumerate(numeric_columns)
+            if set(self.dataset[column].dropna().unique()).issubset({0, 1})
+            and patient_values[column] == 0
+        ]
+        if binary_zero_positions:
+            axis.scatter(
+                np.zeros(len(binary_zero_positions)),
+                np.asarray(binary_zero_positions) + height,
+                color="#58A6FF",
+                s=30,
+                zorder=5,
+            )
+            for position in binary_zero_positions:
+                axis.text(
+                    0.025,
+                    position + height,
+                    "No",
+                    color="#58A6FF",
+                    va="center",
+                    fontsize=8,
+                    fontweight="bold",
+                )
         axis.set_yticks(positions, [_feature_label(column) for column in numeric_columns])
-        axis.set_xlim(0, 1)
+        axis.set_xlim(-0.04, 1)
         axis.set_xlabel("Feature value scaled to the dataset min/max")
         axis.grid(axis="x")
         axis.invert_yaxis()
@@ -318,7 +346,9 @@ class ChartBuilder:
         figure.tight_layout()
         return figure
 
-    def feature_contributions(self, features: pd.DataFrame) -> plt.Figure:
+    def feature_contributions(
+        self, features: pd.DataFrame, patient: dict
+    ) -> plt.Figure:
         model = self.artifact["models"].get("XGBoost")
         if model is None:
             raise ValueError("The saved model bundle does not contain XGBoost.")
@@ -342,7 +372,9 @@ class ChartBuilder:
         figure.patch.set_alpha(0)
         self._style_axes(axis)
         colors = [DISEASE_COLOR if value > 0 else HEALTHY_COLOR for value in selected]
-        labels = [_feature_label(name) for name in selected.index]
+        labels = [
+            _patient_feature_label(name, patient) for name in selected.index
+        ]
         axis.barh(labels, selected.values, color=colors)
         axis.axvline(0, color=TEXT_COLOR, linewidth=0.8)
         axis.set_xlabel("Impact on model output")
@@ -357,23 +389,91 @@ def _feature_label(name: str) -> str:
     labels = {
         "avg_resting_hr": "Resting heart rate",
         "bmi": "BMI",
+        "age_x_chol": "Age-cholesterol interaction",
+        "age_x_systolic": "Age-systolic interaction",
+        "autonomic_stress": "Autonomic stress",
+        "diabetes_1": "Diabetes",
         "exercise_angina_1": "Exercise angina",
+        "family_history_1": "Family history",
         "fasting_blood_sugar_1": "Fasting glucose high",
         "hrv_score": "HRV score",
         "hr_reserve_pct": "Heart rate reserve",
         "max_heart_rate": "Max heart rate",
+        "resting_ecg": "Resting ECG",
         "resting_ecg_left ventricular hypertrophy": "ECG: LV hypertrophy",
         "resting_ecg_normal": "ECG: normal",
         "resting_bp": "Resting BP",
         "risk_factor_count": "Risk factors",
+        "sex": "Sex",
         "sex_male": "Sex: male",
         "smoking_status_current": "Smoking: current",
         "st_burden": "ST burden",
         "st_depression": "ST depression",
         "st_slope": "ST slope",
         "hypertension_1": "Hypertension",
+        "diabetes": "Diabetes",
+        "family_history": "Family history",
+        "previous_heart_event": "Previous heart event",
+        "previous_heart_event_1": "Previous heart event",
     }
     return labels.get(name, name.replace("_", " ").capitalize())
+
+
+def _patient_feature_label(name: str, patient: dict) -> str:
+    input_name = next(
+        (
+            column
+            for column in VISIBLE_INPUTS
+            if name == column or name.startswith(f"{column}_")
+        ),
+        None,
+    )
+    if input_name is not None:
+        value = patient[input_name]
+        label = _feature_label(input_name)
+        if input_name in TOGGLE_INPUTS:
+            value = "Yes" if bool(value) else "No"
+        elif input_name == "sex":
+            value = str(value).strip().capitalize()
+        elif isinstance(value, str):
+            value = value.strip().lower()
+        elif isinstance(value, (int, float, np.number)):
+            value = f"{value:g}"
+        return f"{label} = {value}"
+
+    derived_values = {
+        "age_x_chol": float(patient["age"]) * float(patient["cholesterol"]) / 1000,
+        "age_x_systolic": float(patient["age"]) * float(patient["resting_bp"]) / 100,
+        "autonomic_stress": float(patient["avg_resting_hr"])
+        / max(float(patient["hrv_score"]), 1),
+        "hr_reserve_pct": float(patient["max_heart_rate"])
+        / max(220 - float(patient["age"]), 100),
+        "st_burden": float(patient["st_depression"])
+        * (
+            {
+                "upsloping": 0,
+                "flat": 1,
+                "downsloping": 2,
+            }[str(patient["st_slope"]).lower()]
+            + 1
+        ),
+        "risk_factor_count": sum(
+            str(patient[column]).strip().lower()
+            in {"1", "1.0", "yes", "true", "current", "2", "2.0"}
+            for column in (
+                "hypertension",
+                "diabetes",
+                "family_history",
+                "previous_heart_event",
+                "exercise_angina",
+                "fasting_blood_sugar",
+            )
+        )
+        + (str(patient["smoking_status"]).strip().lower() == "current"),
+    }
+    if name in derived_values:
+        return f"{_feature_label(name)} = {derived_values[name]:.3g}"
+    return _feature_label(name)
 
 
 def _show_chart(figure: plt.Figure) -> None:
@@ -521,6 +621,12 @@ def main() -> None:
                     st.metric("Estimated probability", f"{probability:.1%}")
                     st.caption(f"Decision threshold: {predictor.threshold:.1%}")
                 _show_chart(charts.probability(probability, predictor.threshold))
+            st.caption(
+                    f"Threshold {predictor.threshold:.1%} was tuned on validation data "
+                    "to maximise F1, so profiles above "
+                    f"{predictor.threshold:.1%} are flagged as high risk "
+                    "(screening favours catching more cases)."
+            )
 
             patient_column, factors_column = st.columns(2)
             with patient_column:
@@ -529,7 +635,18 @@ def main() -> None:
             with factors_column:
                 st.subheader("What drove this prediction")
                 feature_values = predictor.transform_patient(patient_values)
-                _show_chart(charts.feature_contributions(feature_values))
+                st.markdown(
+                    f"<span style='color:{DISEASE_COLOR}'>●</span> raises risk"
+                    "&nbsp;&nbsp; "
+                    f"<span style='color:{HEALTHY_COLOR}'>●</span> lowers risk",
+                    unsafe_allow_html=True,
+                )
+                _show_chart(
+                    charts.feature_contributions(feature_values, patient_values)
+                )
+                st.caption(
+                    "Explanation from the XGBoost model in the ensemble (SHAP)."
+                )
 
     with performance_tab:
         st.header("Model performance")
