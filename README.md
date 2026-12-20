@@ -122,6 +122,6 @@ To run the additional five-split evaluation:
 
 ## Live app
 
-Live link: **[Add deployed Streamlit app URL here]**
+Live link: **(https://heart-risk-prediction-ahmed-sindhu.streamlit.app/)**
 
 > **Disclaimer:** Educational project, not medical advice.
