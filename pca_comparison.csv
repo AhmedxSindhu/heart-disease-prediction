@@ -1,0 +1,7 @@
+model,val f1 (all features),val f1 (PCA 21 comps),change
+Logistic Regression,0.7613,0.7588,-0.0025
+Random Forest,0.7545,0.7561,0.0016
+XGBoost,0.7603,0.7583,-0.0021
+SVM (RBF),0.7613,0.7593,-0.002
+LightGBM,0.7607,0.7548,-0.0059
+Neural Network,0.7626,0.7575,-0.0051

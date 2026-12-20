@@ -1,0 +1,7 @@
+,Before (train_models.py),After (optuna_tuning.py)
+best model,SVM (RBF),Logistic Regression (Optuna)
+features used,37,24
+tuning,RandomizedSearchCV,Optuna (Bayesian TPE)
+test F1,0.7652,0.7655
+test ROC-AUC,0.856,0.8559
+test accuracy,0.7689,0.7616

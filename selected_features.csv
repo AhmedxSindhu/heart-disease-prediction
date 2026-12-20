@@ -1,0 +1,25 @@
+feature
+age
+hypertension_1
+max_heart_rate
+exercise_angina_1
+resting_ecg_normal
+age_x_systolic
+stress_level
+risk_factor_count
+diabetes_1
+st_burden
+sex_male
+st_depression
+st_slope
+bmi
+age_x_chol
+previous_heart_event_1
+family_history_1
+resting_bp
+hrv_score
+hr_reserve_pct
+sleep_hours
+smoking_status
+autonomic_stress
+resting_ecg_left ventricular hypertrophy

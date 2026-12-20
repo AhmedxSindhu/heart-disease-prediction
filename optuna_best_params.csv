@@ -1,0 +1,4 @@
+model,best CV AUC,best params
+Logistic Regression,0.8508,"{'C': 0.679657809075816, 'penalty': 'l2'}"
+XGBoost,0.848,"{'n_estimators': 900, 'max_depth': 2, 'learning_rate': 0.035813791119450974, 'subsample': 0.753257082762349, 'colsample_bytree': 0.5985582115908213, 'min_child_weight': 18, 'gamma': 4.833987420123609, 'reg_lambda': 15.33167377873511, 'reg_alpha': 0.342172635278449}"
+LightGBM,0.8477,"{'n_estimators': 800, 'num_leaves': 103, 'max_depth': 3, 'learning_rate': 0.017987863473362915, 'subsample': 0.6180909155642152, 'colsample_bytree': 0.6626651653816322, 'min_child_samples': 31, 'reg_lambda': 0.014691979880907806, 'reg_alpha': 2.0651425578959257}"
