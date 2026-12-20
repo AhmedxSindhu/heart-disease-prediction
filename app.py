@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 
 import joblib
@@ -8,6 +9,8 @@ import numpy as np
 import pandas as pd
 import shap
 import streamlit as st
+from matplotlib.patches import Rectangle
+from scipy.ndimage import maximum_filter
 
 from heart_transformers import add_risk_features, ordinal_map
 
@@ -16,6 +19,11 @@ ROOT = Path(__file__).resolve().parent
 DATA_PATH = ROOT / "heart_disease_prediction_2026.csv"
 MODEL_PATH = ROOT / "heart_model_optuna.joblib"
 TARGET = "heart_disease"
+HEALTHY_COLOR = "#2EA043"
+DISEASE_COLOR = "#E5484D"
+TEXT_COLOR = "#C9D1D9"
+GRID_COLOR = "#30363D"
+BACKGROUND_COLOR = "#161B22"
 MISSING_TEXT = {"", "?", "na", "n/a", "none", "null", "nan", "-", "unknown"}
 INPUT_SECTIONS = (
     ("Basic", ("age", "sex", "bmi", "sleep_hours", "stress_level", "smoking_status")),
@@ -34,9 +42,6 @@ INPUT_SECTIONS = (
         "Stress test / ECG",
         ("max_heart_rate", "exercise_angina", "st_depression", "st_slope", "resting_ecg"),
     ),
-)
-VISIBLE_INPUTS = tuple(
-    column for _, columns in INPUT_SECTIONS for column in columns
 )
 HIDDEN_INPUTS = ("region", "income_level", "diet_quality", "alcohol_intake", "physical_activity")
 TOGGLE_INPUTS = {
@@ -77,6 +82,25 @@ INPUT_HELP = {
     "st_slope": "Slope category of the peak exercise ST segment.",
     "resting_ecg": "Resting electrocardiogram result category.",
 }
+
+plt.rcParams.update(
+    {
+        "figure.facecolor": "none",
+        "axes.facecolor": BACKGROUND_COLOR,
+        "text.color": TEXT_COLOR,
+        "axes.labelcolor": TEXT_COLOR,
+        "axes.edgecolor": GRID_COLOR,
+        "xtick.color": TEXT_COLOR,
+        "ytick.color": TEXT_COLOR,
+        "grid.color": GRID_COLOR,
+        "grid.alpha": 0.65,
+        "axes.grid": True,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "legend.facecolor": BACKGROUND_COLOR,
+        "legend.edgecolor": GRID_COLOR,
+    }
+)
 
 
 @st.cache_resource
@@ -194,6 +218,21 @@ class ChartBuilder:
         self.dataset = dataset
         self.artifact = artifact
 
+    @staticmethod
+    def _style_axes(axis: plt.Axes) -> None:
+        axis.set_facecolor(BACKGROUND_COLOR)
+        axis.add_patch(
+            Rectangle(
+                (0, 0),
+                1,
+                1,
+                transform=axis.transAxes,
+                facecolor=BACKGROUND_COLOR,
+                edgecolor="none",
+                zorder=-1,
+            )
+        )
+
     def patient_vs_groups(self, patient: dict) -> plt.Figure:
         numeric_columns = [
             column
@@ -209,48 +248,73 @@ class ChartBuilder:
         patient_values = pd.Series(patient)[numeric_columns]
         positions = np.arange(len(numeric_columns))
         height = 0.24
-        figure, axis = plt.subplots(figsize=(11, max(6, len(numeric_columns) * 0.42)))
+        figure, axis = plt.subplots(figsize=(8, max(6, len(numeric_columns) * 0.42)))
+        figure.patch.set_alpha(0)
+        self._style_axes(axis)
         axis.barh(
             positions - height,
             (means.loc[0] - low) / span,
             height,
             label="Healthy average",
-            color="#4c956c",
+            color=HEALTHY_COLOR,
         )
         axis.barh(
             positions,
             (means.loc[1] - low) / span,
             height,
             label="Disease average",
-            color="#d95d39",
+            color=DISEASE_COLOR,
         )
         axis.barh(
             positions + height,
             (patient_values - low) / span,
             height,
             label="Patient",
-            color="#3973ac",
+            color="#58A6FF",
         )
-        axis.set_yticks(positions, numeric_columns)
+        axis.set_yticks(positions, [_feature_label(column) for column in numeric_columns])
         axis.set_xlim(0, 1)
         axis.set_xlabel("Feature value scaled to the dataset min/max")
-        axis.set_title("Patient values vs healthy and disease-group averages")
+        axis.grid(axis="x")
         axis.invert_yaxis()
         axis.legend(loc="lower right")
         figure.tight_layout()
         return figure
 
     def probability(self, probability: float, threshold: float) -> plt.Figure:
-        figure, axis = plt.subplots(figsize=(8, 1.8))
-        axis.barh([0], [1], color="#e8edf2", height=0.36)
-        axis.barh([0], [probability], color="#d95d39" if probability >= threshold else "#4c956c", height=0.36)
-        axis.axvline(threshold, color="#222222", linestyle="--", linewidth=2)
-        axis.text(threshold, 0.28, f"Threshold {threshold:.1%}", ha="center", va="bottom")
-        axis.text(probability, 0, f"  {probability:.1%}", va="center", fontweight="bold")
+        figure, axis = plt.subplots(figsize=(9, 1.8))
+        figure.patch.set_alpha(0)
+        self._style_axes(axis)
+        axis.barh([0.45], [1], color="#30363D", height=0.34, zorder=1)
+        fill_color = DISEASE_COLOR if probability >= threshold else HEALTHY_COLOR
+        axis.barh([0.45], [probability], color=fill_color, height=0.34, zorder=2)
+        axis.vlines(
+            threshold,
+            0.18,
+            0.72,
+            color=TEXT_COLOR,
+            linestyle="--",
+            linewidth=1.5,
+            zorder=3,
+        )
+        threshold_alignment = "left" if threshold < 0.12 else "right" if threshold > 0.88 else "center"
         axis.set_xlim(0, 1)
+        axis.set_ylim(-0.45, 0.9)
         axis.set_yticks([])
-        axis.set_xlabel("Predicted probability")
-        axis.set_title("Ensemble probability")
+        axis.set_xticks(np.linspace(0, 1, 5), [f"{value:.0%}" for value in np.linspace(0, 1, 5)])
+        axis.text(
+            threshold,
+            0.04,
+            f"Threshold {threshold:.1%}",
+            ha=threshold_alignment,
+            va="top",
+            color=TEXT_COLOR,
+            fontsize=9,
+        )
+        axis.grid(axis="x")
+        axis.set_axisbelow(True)
+        axis.spines["left"].set_visible(False)
+        axis.spines["bottom"].set_visible(False)
         figure.tight_layout()
         return figure
 
@@ -274,20 +338,78 @@ class ChartBuilder:
                 impacts[impacts < 0].nsmallest(5),
             ]
         ).sort_values()
-        figure, axis = plt.subplots(figsize=(9, max(3, len(selected) * 0.5)))
-        colors = ["#d95d39" if value > 0 else "#3973ac" for value in selected]
-        axis.barh(selected.index, selected.values, color=colors)
-        axis.axvline(0, color="#333333", linewidth=0.8)
-        axis.set_xlabel("SHAP contribution to the XGBoost model output")
-        axis.set_title("Features raising or lowering this patient's risk score")
+        figure, axis = plt.subplots(figsize=(8, max(3, len(selected) * 0.5)))
+        figure.patch.set_alpha(0)
+        self._style_axes(axis)
+        colors = [DISEASE_COLOR if value > 0 else HEALTHY_COLOR for value in selected]
+        labels = [_feature_label(name) for name in selected.index]
+        axis.barh(labels, selected.values, color=colors)
+        axis.axvline(0, color=TEXT_COLOR, linewidth=0.8)
+        axis.set_xlabel("Impact on model output")
+        axis.set_title("Top factors")
+        axis.grid(axis="x")
+        axis.set_axisbelow(True)
         figure.tight_layout()
         return figure
 
 
-def _show_csv(path: Path, title: str) -> None:
-    if path.exists():
-        st.subheader(title)
-        st.dataframe(pd.read_csv(path), width="stretch", hide_index=True)
+def _feature_label(name: str) -> str:
+    labels = {
+        "avg_resting_hr": "Resting heart rate",
+        "bmi": "BMI",
+        "exercise_angina_1": "Exercise angina",
+        "fasting_blood_sugar_1": "Fasting glucose high",
+        "hrv_score": "HRV score",
+        "hr_reserve_pct": "Heart rate reserve",
+        "max_heart_rate": "Max heart rate",
+        "resting_ecg_left ventricular hypertrophy": "ECG: LV hypertrophy",
+        "resting_ecg_normal": "ECG: normal",
+        "resting_bp": "Resting BP",
+        "risk_factor_count": "Risk factors",
+        "sex_male": "Sex: male",
+        "smoking_status_current": "Smoking: current",
+        "st_burden": "ST burden",
+        "st_depression": "ST depression",
+        "st_slope": "ST slope",
+        "hypertension_1": "Hypertension",
+    }
+    return labels.get(name, name.replace("_", " ").capitalize())
+
+
+def _show_chart(figure: plt.Figure) -> None:
+    image = BytesIO()
+    figure.savefig(image, format="png", transparent=True, bbox_inches="tight", dpi=200)
+    image.seek(0)
+    st.image(image, width="stretch")
+    plt.close(figure)
+
+
+@st.cache_data
+def _dark_figure_image(path: str, modified_time: float) -> bytes:
+    image = plt.imread(path)
+    if image.ndim != 3 or image.shape[-1] < 3:
+        raise ValueError(f"Expected an RGB chart image at {path}.")
+
+    pixels = image[..., :3].copy()
+    chroma = pixels.max(axis=2) - pixels.min(axis=2)
+    brightness = pixels.mean(axis=2)
+    neutral = chroma < 0.08
+    colored_nearby = maximum_filter((chroma > 0.12).astype(np.uint8), size=7) > 0
+    light = neutral & (brightness > 0.93)
+    background = light & ~colored_nearby
+    annotation = light & colored_nearby
+    gridlines = neutral & (brightness > 0.55) & ~light
+    dark_text = neutral & (brightness < 0.35)
+
+    pixels[background] = np.array([22, 27, 34]) / 255
+    pixels[annotation] = np.array([201, 209, 217]) / 255
+    pixels[gridlines] = np.array([48, 54, 61]) / 255
+    pixels[dark_text] = np.array([201, 209, 217]) / 255
+    image[..., :3] = pixels
+
+    output = BytesIO()
+    plt.imsave(output, image, format="png")
+    return output.getvalue()
 
 
 def _show_figures(directory: Path) -> None:
@@ -298,17 +420,20 @@ def _show_figures(directory: Path) -> None:
     columns = st.columns(2)
     for index, image in enumerate(images):
         with columns[index % 2]:
+            dark_image = _dark_figure_image(
+                str(image), image.stat().st_mtime
+            )
             st.image(
-                str(image),
+                dark_image,
                 caption=image.stem.replace("_", " ").title(),
                 width="stretch",
             )
 
 
 def main() -> None:
-    st.set_page_config(page_title="Heart Disease Risk Prediction", page_icon="❤️", layout="wide")
-    st.title("Heart Disease Risk Prediction")
-    st.caption("Educational project, not medical advice.")
+    st.set_page_config(layout="wide", page_title="Heart Disease Risk", page_icon="❤️")
+    st.title("Heart Disease Risk")
+    st.caption("An educational tool for exploring model-estimated heart disease risk.")
 
     predictor = HeartPredictor()
     charts = ChartBuilder(predictor.dataset, predictor.artifact)
@@ -318,46 +443,48 @@ def main() -> None:
         with st.form("patient_form"):
             patient = {}
             for section, columns in INPUT_SECTIONS:
-                st.markdown(f"**{section}**")
-                for column in columns:
-                    series = predictor.dataset[column]
-                    label = INPUT_LABELS.get(
-                        column, column.replace("_", " ").title()
-                    )
-                    help_text = INPUT_HELP[column]
-                    if column in TOGGLE_INPUTS:
-                        default = bool(series.mode(dropna=True).iloc[0])
-                        patient[column] = st.toggle(
-                            label,
-                            value=default,
-                            help=help_text,
-                            key=f"patient_{column}",
+                with st.expander(section, expanded=section == "Basic"):
+                    for column in columns:
+                        series = predictor.dataset[column]
+                        label = INPUT_LABELS.get(
+                            column, column.replace("_", " ").title()
                         )
-                    elif pd.api.types.is_numeric_dtype(series):
-                        minimum = float(series.min())
-                        maximum = float(series.max())
-                        default = float(series.median())
-                        step = 1.0 if pd.api.types.is_integer_dtype(series) else 0.1
-                        patient[column] = st.number_input(
-                            label,
-                            min_value=minimum,
-                            max_value=maximum,
-                            value=default,
-                            step=step,
-                            help=help_text,
-                            key=f"patient_{column}",
-                        )
-                    else:
-                        options = sorted(
-                            series.dropna().astype(str).str.strip().str.lower().unique()
-                        )
-                        patient[column] = st.selectbox(
-                            label,
-                            options=options,
-                            help=help_text,
-                            key=f"patient_{column}",
-                        )
-            submitted = st.form_submit_button("Predict risk", type="primary")
+                        help_text = INPUT_HELP[column]
+                        if column in TOGGLE_INPUTS:
+                            default = bool(series.mode(dropna=True).iloc[0])
+                            patient[column] = st.toggle(
+                                label,
+                                value=default,
+                                help=help_text,
+                                key=f"patient_{column}",
+                            )
+                        elif pd.api.types.is_numeric_dtype(series):
+                            minimum = float(series.min())
+                            maximum = float(series.max())
+                            default = float(series.median())
+                            step = 1.0 if pd.api.types.is_integer_dtype(series) else 0.1
+                            patient[column] = st.number_input(
+                                label,
+                                min_value=minimum,
+                                max_value=maximum,
+                                value=default,
+                                step=step,
+                                help=help_text,
+                                key=f"patient_{column}",
+                            )
+                        else:
+                            options = sorted(
+                                series.dropna().astype(str).str.strip().str.lower().unique()
+                            )
+                            patient[column] = st.selectbox(
+                                label,
+                                options=options,
+                                help=help_text,
+                                key=f"patient_{column}",
+                            )
+            submitted = st.form_submit_button(
+                "Predict risk", type="primary", width="stretch"
+            )
         st.caption(
             "Inputs chosen by feature selection: 24 of 37 processed features kept; "
             "region, income, diet, alcohol and activity had no predictive value."
@@ -372,37 +499,57 @@ def main() -> None:
     )
     with predict_tab:
         if "result" not in st.session_state:
-            st.info("Enter the patient information in the sidebar and select Predict risk.")
+            st.info("Fill in the patient details and press Predict.")
         else:
             patient_values = st.session_state["patient"]
             label, probability = st.session_state["result"]
-            st.subheader(f"Prediction: {label}")
-            st.pyplot(
-                charts.probability(probability, predictor.threshold),
-                width="stretch",
-            )
-            st.metric("Ensemble probability", f"{probability:.1%}")
-            st.pyplot(
-                charts.patient_vs_groups(patient_values),
-                width="stretch",
-            )
-            feature_values = predictor.transform_patient(patient_values)
-            st.pyplot(
-                charts.feature_contributions(feature_values),
-                width="stretch",
-            )
-        st.warning("Educational project, not medical advice.")
+            risk_color = DISEASE_COLOR if label == "High risk" else HEALTHY_COLOR
+            risk_icon = "🔴" if label == "High risk" else "🟢"
+            with st.container(border=True):
+                result_columns = st.columns([1.3, 1])
+                with result_columns[0]:
+                    st.markdown(
+                        f"<div style='font-size:2rem'>{risk_icon}</div>"
+                        f"<h2 style='color:{risk_color}; margin:0'>{label}</h2>",
+                        unsafe_allow_html=True,
+                    )
+                    st.write(
+                        "The model estimates a "
+                        f"{probability:.0%} probability of heart disease for this profile."
+                    )
+                with result_columns[1]:
+                    st.metric("Estimated probability", f"{probability:.1%}")
+                    st.caption(f"Decision threshold: {predictor.threshold:.1%}")
+                _show_chart(charts.probability(probability, predictor.threshold))
+
+            patient_column, factors_column = st.columns(2)
+            with patient_column:
+                st.subheader("Patient vs averages")
+                _show_chart(charts.patient_vs_groups(patient_values))
+            with factors_column:
+                st.subheader("What drove this prediction")
+                feature_values = predictor.transform_patient(patient_values)
+                _show_chart(charts.feature_contributions(feature_values))
 
     with performance_tab:
         st.header("Model performance")
-        _show_csv(ROOT / "test_results.csv", "Original model test results")
-        _show_csv(ROOT / "optuna_test_results.csv", "Optuna model test results")
-        _show_csv(ROOT / "before_vs_after.csv", "Before vs after feature selection and tuning")
-        _show_csv(ROOT / "five_runs_results.csv", "Five-run stability results")
+        results = pd.read_csv(ROOT / "optuna_test_results.csv")
+        ensemble = results.loc[results["model"].eq("Ensemble (Optuna)")]
+        if ensemble.empty:
+            raise ValueError("optuna_test_results.csv is missing the Ensemble (Optuna) row.")
+        metrics = ensemble.iloc[0]
+        metric_columns = st.columns(4)
+        for column, title, metric in zip(
+            metric_columns,
+            ("Test F1", "ROC-AUC", "Accuracy", "Recall"),
+            ("F1", "ROC-AUC", "accuracy", "recall"),
+        ):
+            with column:
+                st.metric(title, f"{metrics[metric]:.3f}")
         st.subheader("Model figures")
         _show_figures(ROOT / "figures")
-        st.subheader("Preprocessing figures")
-        _show_figures(ROOT / "figures" / "preprocessing")
+        with st.expander("Preprocessing figures"):
+            _show_figures(ROOT / "figures" / "preprocessing")
 
     with about_tab:
         st.header("About the dataset")
@@ -418,11 +565,29 @@ def main() -> None:
         counts = predictor.dataset[TARGET].value_counts().rename(
             index={0: "No heart disease", 1: "Heart disease"}
         )
-        st.write("Target class counts")
-        st.dataframe(counts.rename("Patients").to_frame(), width="stretch")
-        st.write("Model inputs")
-        st.write(", ".join(VISIBLE_INPUTS))
-        st.warning("Educational project, not medical advice.")
+        st.write("Class balance")
+        for label, count in counts.items():
+            st.write(f"- **{label}:** {count:,} ({count / len(predictor.dataset):.1%})")
+        st.subheader("Preprocessing steps")
+        steps = (
+            "Standardize text values and treat common placeholders as missing; remove rows with a missing target.",
+            "Remove duplicate records and identifier-like columns.",
+            "Mark out-of-range numeric values and impossible blood-pressure combinations as missing.",
+            "Map recognized ordered categories to ordinal values.",
+            "Create clinically meaningful risk features when their source columns are available.",
+            "Split the data into stratified training, validation, and test partitions.",
+            "Fit imputation, outlier capping, scaling, and one-hot encoding on training data only.",
+        )
+        st.markdown(
+            "\n".join(f"{index}. {step}" for index, step in enumerate(steps, start=1))
+        )
+
+    st.divider()
+    footer_columns = st.columns([1, 1])
+    with footer_columns[0]:
+        st.caption("Educational project — not medical advice")
+    with footer_columns[1]:
+        st.markdown("[GitHub](https://github.com/AhmedxSindhu/heart-disease-prediction)")
 
 
 if __name__ == "__main__":
